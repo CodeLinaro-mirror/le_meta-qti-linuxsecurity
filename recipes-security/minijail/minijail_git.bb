@@ -6,14 +6,14 @@ HOMEPAGE = "https://github.com/google/minijail"
 LICENSE = "BSD-3-Clause"
 LIC_FILES_CHKSUM = "file://${COREBASE}/meta/files/common-licenses/${LICENSE};md5=550794465ba0ec5312d6919e203a55f9"
 
-SRC_URI = "https://github.com/google/minijail/archive/refs/tags/linux-v17.tar.gz"
+SRC_URI = "${CLO_LA_GIT}/platform/external/minijail.git;protocol=https;rev=c30d299f93f94a4ee4b786d15e1fb194f8709b9f;nobranch=1"
 SRC_URI[sha256sum] = "1ee5a5916491a32c121c7422b4d8c16481c0396a3acab34bf1c44589dcf810ae"
 
 FILESPATH =+ "${WORKSPACE}/:"
 
 DEPENDS = "libcap"
 
-S = "${WORKDIR}/minijail-linux-v17"
+S = "${WORKDIR}/git"
 
 FILES_${PN}-dev = "${includedir}"
 FILES_${PN} += "${base_libdir} ${base_bindir}"
