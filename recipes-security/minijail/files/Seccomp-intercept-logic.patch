@@ -1,0 +1,417 @@
+This patch file is from Qualcomm Innovation Center, Inc. and is provided under the following license:
+
+Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+SPDX-License-Identifier: BSD-3-Clause-Clear
+
+From 9d3916d8eb9a9996e502db0fad88ee53c94c670e Mon Sep 17 00:00:00 2001
+From: Dennis Cagle <quic_dcagle@quicinc.com>
+Date: Fri, 6 Jan 2023 11:54:57 -0800
+Subject: [PATCH] Seccomp interception logic
+
+Add logic to mark syscalls as interceptable. If marked, these
+syscalls will trigger a user notification to a connected socket
+passed in through a new API call. This allows user namespaces
+to be used in combination with an isolated /dev directory that
+requires mknodat support or other forbidden syscalls.
+
+Change-Id: I04620836b3e205a46517fd16a83ea1303f534035
+Signed-off-by: Dennis Cagle <quic_dcagle@quicinc.com>
+
+---
+ Makefile          |  3 +-
+ bpf.c             | 12 ++++++++
+ bpf.h             |  7 +++++
+ libminijail.c     | 62 +++++++++++++++++++++++++++++++++++++++++
+ libminijail.h     |  6 ++++
+ seccomp_unotify.c | 70 +++++++++++++++++++++++++++++++++++++++++++++++
+ seccomp_unotify.h | 16 +++++++++++
+ syscall_filter.c  | 16 +++++++++++
+ 8 files changed, 191 insertions(+), 1 deletion(-)
+ create mode 100644 seccomp_unotify.c
+ create mode 100644 seccomp_unotify.h
+
+diff --git a/Makefile b/Makefile
+index 4759736..9075bef 100644
+--- a/Makefile
++++ b/Makefile
+@@ -121,7 +121,8 @@ UNITTEST_LIBS += $(GTEST_LIBS)
+ 
+ CORE_OBJECT_FILES := libminijail.o syscall_filter.o signal_handler.o \
+ 		bpf.o landlock_util.o util.o system.o syscall_wrapper.o \
+-		config_parser.o libconstants.gen.o libsyscalls.gen.o
++		config_parser.o libconstants.gen.o libsyscalls.gen.o \
++		seccomp_unotify.o
+ UNITTEST_DEPS += $(CORE_OBJECT_FILES)
+ 
+ all: CC_BINARY(minijail0) CC_LIBRARY(libminijail.so) \
+diff --git a/bpf.c b/bpf.c
+index 3c60b47..c765993 100644
+--- a/bpf.c
++++ b/bpf.c
+@@ -1,6 +1,10 @@
+ /* Copyright 2012 The ChromiumOS Authors
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
++ *
++ * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
+  */
+ 
+ #include <stdint.h>
+@@ -40,6 +44,14 @@ size_t bpf_allow_syscall_args(struct sock_filter *filter, int nr,
+ 	return curr_block - filter;
+ }
+ 
++size_t bpf_intercept_syscall(struct sock_filter *filter, int nr)
++{
++	struct sock_filter *curr_block = filter;
++	set_bpf_jump(curr_block++, BPF_JMP + BPF_JEQ + BPF_K, nr, NEXT, SKIP);
++	set_bpf_stmt(curr_block++, BPF_RET + BPF_K, SECCOMP_RET_USER_NOTIF);
++	return curr_block - filter;
++}
++
+ /* Size-aware arg loaders. */
+ #if defined(BITS32)
+ size_t bpf_load_arg(struct sock_filter *filter, int argidx)
+diff --git a/bpf.h b/bpf.h
+index 900a828..9cd1f49 100644
+--- a/bpf.h
++++ b/bpf.h
+@@ -3,6 +3,10 @@
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
+  *
++ * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
++ *
+  * Berkeley Packet Filter functions.
+  */
+ 
+@@ -52,6 +56,7 @@ enum {
+ #define SECCOMP_RET_KILL	 SECCOMP_RET_KILL_THREAD
+ #define SECCOMP_RET_TRAP	 0x00030000U /* return SIGSYS */
+ #define SECCOMP_RET_ERRNO	 0x00050000U /* return -1 and set errno */
++#define SECCOMP_RET_USER_NOTIF	 0x7fc00000U /* notifies userspace */
+ #define SECCOMP_RET_LOG		 0x7ffc0000U /* allow after logging */
+ #define SECCOMP_RET_ALLOW	 0x7fff0000U /* allow */
+ 
+@@ -211,6 +216,7 @@ size_t bpf_comp_jin(struct sock_filter *filter, unsigned long mask,
+ /* Functions called by syscall_filter.c */
+ #define ARCH_VALIDATION_LEN 3U
+ #define ALLOW_SYSCALL_LEN 2U
++#define INTERCEPT_SYSCALL_LEN 2U
+ 
+ size_t bpf_arg_comp(struct sock_filter **pfilter,
+ 		int op, int argidx, unsigned long c, unsigned int label_id);
+@@ -218,6 +224,7 @@ size_t bpf_validate_arch(struct sock_filter *filter);
+ size_t bpf_allow_syscall(struct sock_filter *filter, int nr);
+ size_t bpf_allow_syscall_args(struct sock_filter *filter,
+ 		int nr, unsigned int id);
++size_t bpf_intercept_syscall(struct sock_filter *filter, int nr);
+ 
+ #ifdef __cplusplus
+ }; /* extern "C" */
+diff --git a/libminijail.c b/libminijail.c
+index bb60904..c47ea90 100644
+--- a/libminijail.c
++++ b/libminijail.c
+@@ -1,6 +1,10 @@
+ /* Copyright 2012 The ChromiumOS Authors
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
++ *
++ * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
+  */
+ 
+ #define _BSD_SOURCE
+@@ -40,6 +44,7 @@
+ #include "libminijail-private.h"
+ #include "libminijail.h"
+ 
++#include "seccomp_unotify.h"
+ #include "signal_handler.h"
+ #include "syscall_filter.h"
+ #include "syscall_wrapper.h"
+@@ -168,6 +173,7 @@ struct minijail {
+ 		bool new_session_keyring : 1;
+ 		bool forward_signals : 1;
+ 		bool setsid : 1;
++		bool seccomp_listener: 1;
+ 	} flags;
+ 	uid_t uid;
+ 	gid_t gid;
+@@ -209,6 +215,7 @@ struct minijail {
+ 	struct preserved_fd preserved_fds[MAX_PRESERVED_FDS];
+ 	size_t preserved_fd_count;
+ 	char *seccomp_policy_path;
++	int seccomp_notif_sock_fd;
+ };
+ 
+ static void run_hooks_or_die(const struct minijail *j,
+@@ -348,6 +355,7 @@ void minijail_preexec(struct minijail *j)
+ 	int uts = j->flags.uts;
+ 	int remount_proc_ro = j->flags.remount_proc_ro;
+ 	int userns = j->flags.userns;
++	int seccomp_listener = j->flags.seccomp_listener;
+ 	if (j->user)
+ 		free(j->user);
+ 	j->user = NULL;
+@@ -367,6 +375,7 @@ void minijail_preexec(struct minijail *j)
+ 	j->flags.uts = uts;
+ 	j->flags.remount_proc_ro = remount_proc_ro;
+ 	j->flags.userns = userns;
++	j->flags.seccomp_listener = seccomp_listener;
+ 	/* Note, |pids| will already have been used before this call. */
+ }
+ 
+@@ -503,6 +512,16 @@ void API minijail_set_seccomp_filter_allow_speculation(struct minijail *j)
+ 	j->flags.seccomp_filter_allow_speculation = 1;
+ }
+ 
++void API minijail_register_seccomp_listener(struct minijail *j,
++						int sock_fd) {
++	if (j->filter_len > 0 && j->filter_prog != NULL) {
++		die("minijail_register_seccomp_listener() must be "
++		    "called before minijail_parse_seccomp_filters()");
++	}
++	j->seccomp_notif_sock_fd = sock_fd;
++	j->flags.seccomp_listener = 1;
++}
++
+ void API minijail_log_seccomp_filter_failures(struct minijail *j)
+ {
+ 	if (j->filter_len > 0 && j->filter_prog != NULL) {
+@@ -1175,6 +1194,10 @@ static void clear_seccomp_options(struct minijail *j)
+ 		free(j->seccomp_policy_path);
+ 	}
+ 	j->seccomp_policy_path = NULL;
++	if (j->seccomp_notif_sock_fd > -1) {
++		close(j->seccomp_notif_sock_fd);
++	}
++	j->seccomp_notif_sock_fd = -1;
+ }
+ 
+ static int seccomp_should_use_filters(struct minijail *j)
+@@ -1322,6 +1345,40 @@ static int parse_seccomp_filters(struct minijail *j, const char *filename,
+ 	return set_seccomp_filters_internal(j, fprog, true /* owned */);
+ }
+ 
++/**
++ * Keep this separate from the main filter since the listener needs to be
++ * associated with the filter that contains SECCOMP_RET_USER_NOTIF and we
++ * need mknodat support in minijail-init when using user namespaces.
++ */
++static int parse_and_set_seccomp_intercept_filters(struct minijail *j)
++{
++	// TODO: make this path configurable
++	const char *path = "/etc/seccomp_policy/syscall_intercept-arm64.policy";
++	struct sock_fprog *fprog = malloc(sizeof(struct sock_fprog));
++	if (!fprog)
++		return -ENOMEM;
++
++	struct filter_options filteropts;
++
++	attribute_cleanup_fp FILE *policy_file = fopen(path, "re");
++	if (!policy_file) {
++		die("failed to open seccomp intercept filter file '%s'", path);
++	}
++
++	// TODO: Make a new action that just ignores all other syscalls?
++	filteropts.action = ACTION_RET_LOG;
++
++	if (compile_filter(path, policy_file, fprog, &filteropts)) {
++		die("failed to compile seccomp intercept filter file '%s'", path);
++		free(fprog);
++		return -1;
++	}
++
++	send_seccomp_listener_fd(j->seccomp_notif_sock_fd, fprog);
++	free(fprog);
++	return 0;
++}
++
+ void API minijail_parse_seccomp_filters(struct minijail *j, const char *path)
+ {
+ 	if (!seccomp_should_use_filters(j))
+@@ -3731,6 +3788,11 @@ static int minijail_run_internal(struct minijail *j,
+ 		j->flags.pids = 0;
+ 	}
+ 
++	if (j->flags.seccomp_listener) {
++		if (parse_and_set_seccomp_intercept_filters(j))
++			die("could not send seccomp intercept filter");
++        }
++
+ 	/*
+ 	 * Jail this process.
+ 	 * If forking, return.
+diff --git a/libminijail.h b/libminijail.h
+index 1125169..0064d58 100644
+--- a/libminijail.h
++++ b/libminijail.h
+@@ -1,6 +1,10 @@
+ /* Copyright 2012 The ChromiumOS Authors
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
++ *
++ * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
+  */
+ 
+ /*
+@@ -124,6 +128,8 @@ void minijail_set_seccomp_filters(struct minijail *j,
+ 				  const struct sock_fprog *filter);
+ void minijail_parse_seccomp_filters(struct minijail *j, const char *path);
+ void minijail_parse_seccomp_filters_from_fd(struct minijail *j, int fd);
++void minijail_register_seccomp_listener(struct minijail *j,
++					int sock_fd);
+ void minijail_log_seccomp_filter_failures(struct minijail *j);
+ /* 'minijail_use_caps' and 'minijail_capbset_drop' are mutually exclusive. */
+ void minijail_use_caps(struct minijail *j, uint64_t capmask);
+diff --git a/seccomp_unotify.c b/seccomp_unotify.c
+new file mode 100644
+index 0000000..0f58cc3
+--- /dev/null
++++ b/seccomp_unotify.c
+@@ -0,0 +1,70 @@
++/*
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
++ */
++#include <errno.h>
++#include <string.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <linux/seccomp.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/un.h>
++
++#include "seccomp_unotify.h"
++#include "syscall_wrapper.h"
++#include "util.h"
++
++#define SOCK_DATA_LEN 6
++#define FD_COUNT 2
++
++static int create_seccomp_notification_fd(struct sock_fprog *filter_prog) {
++	int seccomp_notif_fd;
++	seccomp_notif_fd = sys_seccomp(SECCOMP_SET_MODE_FILTER,
++		SECCOMP_FILTER_FLAG_NEW_LISTENER, filter_prog);
++	if (seccomp_notif_fd < 0)
++		die("could not register seccomp listener");
++	return seccomp_notif_fd;
++}
++
++void send_seccomp_listener_fd(int sock_fd,
++				struct sock_fprog *filter_prog) {
++	int seccomp_notif_fd;
++	int pid;
++	int fds[FD_COUNT];
++	int bytes_sent;
++	struct msghdr hdr;
++	struct cmsghdr *cmsg;
++	struct iovec iov;
++	union {
++		char buf[CMSG_SPACE(sizeof(int) * FD_COUNT)];
++		struct cmsghdr align;
++	} u;
++
++	seccomp_notif_fd = sock_fd;
++	pid = (int)getpid();
++	fds[0] = create_seccomp_notification_fd(filter_prog);
++	fds[1] = 0;
++
++	// Populate the socket control message fields
++	memset(&hdr, 0, sizeof(struct msghdr));
++	hdr.msg_iov = &iov;
++	hdr.msg_iovlen = 1;
++	iov.iov_base = &pid;
++	iov.iov_len = sizeof(int) * FD_COUNT;
++	hdr.msg_control = u.buf;
++	hdr.msg_controllen = sizeof(u.buf);
++	cmsg = CMSG_FIRSTHDR(&hdr);
++	cmsg->cmsg_level = SOL_SOCKET;
++	cmsg->cmsg_type = SCM_RIGHTS;
++	cmsg->cmsg_len = CMSG_LEN(sizeof(int) * FD_COUNT);
++	memcpy(CMSG_DATA(cmsg), &fds, sizeof(int) * FD_COUNT);
++
++	bytes_sent = sendmsg(seccomp_notif_fd, &hdr, 0);
++	if (bytes_sent == -1)
++		die("could not send seccomp listener to socket: %s", strerror(errno));
++
++	close(seccomp_notif_fd);
++}
+diff --git a/seccomp_unotify.h b/seccomp_unotify.h
+new file mode 100644
+index 0000000..a93341c
+--- /dev/null
++++ b/seccomp_unotify.h
+@@ -0,0 +1,16 @@
++/*
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
++ */
++
++#ifndef _SECCOMP_UNOTIFY_H_
++#define _SECCOMP_UNOTIFY_H_
++
++#include <sys/socket.h>
++
++#include "libminijail.h"
++
++void send_seccomp_listener_fd(int sock_fd,
++				struct sock_fprog *filter_prog);
++
++#endif /* !_SECCOMP_UNOTIFY_H_ */
+diff --git a/syscall_filter.c b/syscall_filter.c
+index c986f3c..7e7f349 100644
+--- a/syscall_filter.c
++++ b/syscall_filter.c
+@@ -1,6 +1,10 @@
+ /* Copyright 2012 The ChromiumOS Authors
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
++ *
++ * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause-Clear
+  */
+ 
+ #include <errno.h>
+@@ -161,6 +165,15 @@ void append_allow_syscall(struct filter_block *head, int nr)
+ 	append_filter_block(head, filter, len);
+ }
+ 
++void append_intercept_syscall(struct filter_block *head, int nr) {
++	struct sock_filter *filter = new_instr_buf(INTERCEPT_SYSCALL_LEN);
++	size_t len = bpf_intercept_syscall(filter, nr);
++	if (len != INTERCEPT_SYSCALL_LEN)
++		die("error building intercept syscall number comparison");
++
++	append_filter_block(head, filter, len);
++}
++
+ void copy_parser_state(struct parser_state *src, struct parser_state *dest)
+ {
+ 	const char *filename = strdup(src->filename);
+@@ -708,6 +721,9 @@ int compile_file(const char *filename, FILE *policy_file,
+ 		if (streq(policy_line, "1")) {
+ 			/* Add simple ALLOW. */
+ 			append_allow_syscall(head, nr);
++		} else if (streq(policy_line, "2")) {
++			/* Add intercept rule. */
++			append_intercept_syscall(head, nr);
+ 		} else {
+ 			/*
+ 			 * Create and jump to the label that will hold
+-- 
+2.34.1
+
