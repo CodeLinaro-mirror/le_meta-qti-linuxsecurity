@@ -15,8 +15,8 @@ DEPENDS = "libcap"
 
 S = "${WORKDIR}/git"
 
-FILES_${PN}-dev = "${includedir}"
-FILES_${PN} += "${base_libdir} ${base_bindir}"
+FILES:${PN}-dev = "${includedir}"
+FILES:${PN} += "${base_libdir} ${base_bindir}"
 
 do_install() {
     mkdir -p ${D}/${base_libdir}
