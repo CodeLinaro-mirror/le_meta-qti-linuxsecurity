@@ -11,12 +11,18 @@ SRC_URI[sha256sum] = "1ee5a5916491a32c121c7422b4d8c16481c0396a3acab34bf1c44589dc
 
 FILESPATH =+ "${WORKSPACE}/:"
 
+FILESEXTRAPATH =. "${WORKSPACE}/files/:"
+SRC_URI += " \
+	file://Seccomp-intercept-logic.patch \
+	file://syscall_intercept-arm64.policy \
+"
+
 DEPENDS = "libcap"
 
 S = "${WORKDIR}/git"
 
 FILES:${PN}-dev = "${includedir}"
-FILES:${PN} += "${base_libdir} ${base_bindir}"
+FILES:${PN} += "${base_libdir} ${base_bindir} ${sysconfdir}/seccomp_policy/*"
 
 do_install() {
     mkdir -p ${D}/${base_libdir}
@@ -28,4 +34,7 @@ do_install() {
 
     mkdir -p ${D}/${base_bindir}
     install -m 0755 minijail0 ${D}/${base_bindir}/minijail0
+
+    mkdir -p ${D}/${sysconfdir}/seccomp_policy
+    install -m 0644 ${WORKDIR}/syscall_intercept-arm64.policy ${D}/${sysconfdir}/seccomp_policy/syscall_intercept-arm64.policy
 }
