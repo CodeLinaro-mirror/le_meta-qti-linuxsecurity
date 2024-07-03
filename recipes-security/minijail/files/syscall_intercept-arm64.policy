@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
 mknodat: 2
-clone: 1
-setresuid: 1
-wait4: 1
 execve: 2
 execveat: 2
 finit_module: 2
+
