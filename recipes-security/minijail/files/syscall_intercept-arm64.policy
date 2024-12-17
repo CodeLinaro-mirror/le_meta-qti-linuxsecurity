@@ -5,4 +5,5 @@ mknodat: 2
 execve: 2
 execveat: 2
 finit_module: 2
+openat: 2
 
