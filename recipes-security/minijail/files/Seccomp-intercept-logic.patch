@@ -1,9 +1,9 @@
 This patch file is from Qualcomm Innovation Center, Inc. and is provided under the following license:
 
-Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
 SPDX-License-Identifier: BSD-3-Clause-Clear
 
-From 7ecd89458fbb33296441029883a1e28042cdb226 Mon Sep 17 00:00:00 2001
+From ddbd887174e41ea40cc769f9ee96eab430a203ad Mon Sep 17 00:00:00 2001
 From: Dennis Cagle <quic_dcagle@quicinc.com>
 Date: Fri, 6 Jan 2023 11:54:57 -0800
 Subject: [PATCH] Seccomp interception logic
@@ -16,17 +16,18 @@ requires mknodat support or other forbidden syscalls.
 
 Change-Id: I04620836b3e205a46517fd16a83ea1303f534035
 Signed-off-by: Dennis Cagle <quic_dcagle@quicinc.com>
+
 ---
- Makefile          |  3 +-
- bpf.c             | 12 ++++++++
+ Makefile          |  3 ++-
+ bpf.c             | 12 +++++++++
  bpf.h             |  7 +++++
- libminijail.c     | 63 ++++++++++++++++++++++++++++++++++++++++++
- libminijail.h     |  6 ++++
- seccomp_unotify.c | 70 +++++++++++++++++++++++++++++++++++++++++++++++
+ libminijail.c     | 63 +++++++++++++++++++++++++++++++++++++++++++
+ libminijail.h     |  6 +++++
+ seccomp_unotify.c | 69 +++++++++++++++++++++++++++++++++++++++++++++++
  seccomp_unotify.h | 16 +++++++++++
  syscall_filter.c  | 32 ++++++++++++++++++++++
  syscall_filter.h  |  1 +
- 9 files changed, 209 insertions(+), 1 deletion(-)
+ 9 files changed, 208 insertions(+), 1 deletion(-)
  create mode 100644 seccomp_unotify.c
  create mode 100644 seccomp_unotify.h
 
@@ -276,12 +277,12 @@ index 1125169..0064d58 100644
  void minijail_use_caps(struct minijail *j, uint64_t capmask);
 diff --git a/seccomp_unotify.c b/seccomp_unotify.c
 new file mode 100644
-index 0000000..0f58cc3
+index 0000000..0bffe64
 --- /dev/null
 +++ b/seccomp_unotify.c
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,69 @@
 +/*
-+ * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
++ * Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
 + * SPDX-License-Identifier: BSD-3-Clause-Clear
 + */
 +#include <errno.h>
@@ -300,7 +301,7 @@ index 0000000..0f58cc3
 +#include "util.h"
 +
 +#define SOCK_DATA_LEN 6
-+#define FD_COUNT 2
++#define FD_COUNT 1
 +
 +static int create_seccomp_notification_fd(struct sock_fprog *filter_prog) {
 +	int seccomp_notif_fd;
@@ -328,7 +329,6 @@ index 0000000..0f58cc3
 +	seccomp_notif_fd = sock_fd;
 +	pid = (int)getpid();
 +	fds[0] = create_seccomp_notification_fd(filter_prog);
-+	fds[1] = 0;
 +
 +	// Populate the socket control message fields
 +	memset(&hdr, 0, sizeof(struct msghdr));
