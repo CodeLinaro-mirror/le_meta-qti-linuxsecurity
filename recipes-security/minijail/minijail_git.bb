@@ -24,6 +24,8 @@ S = "${WORKDIR}/git"
 FILES:${PN}-dev = "${includedir}"
 FILES:${PN} += "${base_libdir} ${base_bindir} ${sysconfdir}/seccomp_policy/*"
 
+CFLAGS:append = "-Wno-error=stringop-overflow"
+
 do_install() {
     mkdir -p ${D}/${base_libdir}
     install -m 0644 libminijail.so ${D}/${base_libdir}/libminijail.so
